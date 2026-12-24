@@ -17,7 +17,7 @@ enum SharedInbox {
 	static let folderName = "FeatherShareInbox"
 
 	static func appGroupIdentifiers() -> [String] {
-		var identifiers = _entitledAppGroups()
+		var identifiers = entitlement("com.apple.security.application-groups") as? [String] ?? []
 		if let fallback = Bundle.main.object(forInfoDictionaryKey: "FeatherAppGroupIdentifier") as? String {
 			identifiers.append(fallback)
 		}
@@ -47,8 +47,8 @@ enum SharedInbox {
 		return nil
 	}
 
-	/// `com.apple.security.application-groups` from this process's code signature.
-	private static func _entitledAppGroups() -> [String] {
+	/// An entitlement from this process's code signature.
+	static func entitlement(_ key: String) -> Any? {
 		typealias SecTaskCreateFromSelf = @convention(c) (CFAllocator?) -> Unmanaged<AnyObject>?
 		typealias SecTaskCopyValueForEntitlement = @convention(c) (
 			AnyObject,
@@ -61,17 +61,16 @@ enum SharedInbox {
 			let createSymbol = dlsym(handle, "SecTaskCreateFromSelf"),
 			let copySymbol = dlsym(handle, "SecTaskCopyValueForEntitlement")
 		else {
-			return []
+			return nil
 		}
 
 		let create = unsafeBitCast(createSymbol, to: SecTaskCreateFromSelf.self)
 		let copyValue = unsafeBitCast(copySymbol, to: SecTaskCopyValueForEntitlement.self)
 
 		guard let task = create(nil)?.takeRetainedValue() else {
-			return []
+			return nil
 		}
 
-		let value = copyValue(task, "com.apple.security.application-groups" as CFString, nil)?.takeRetainedValue()
-		return value as? [String] ?? []
+		return copyValue(task, key as CFString, nil)?.takeRetainedValue()
 	}
 }

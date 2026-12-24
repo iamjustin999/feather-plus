@@ -32,8 +32,8 @@ on:
 
 jobs:
   build:
-    # Tag pushes have no inputs and keep using GitHub's macos-latest.
-    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    # Tag pushes have no inputs, so they fall back to the WarpBuild runner too.
+    runs-on: ${{ inputs.runner || 'warp-macos-26-arm64-6x' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
