@@ -1,0 +1,84 @@
+NAME := Feather
+SCHEME := Feather
+PLATFORMS := iphoneos maccatalyst
+
+TMP := $(TMPDIR)/$(NAME)
+CERT_JSON_URL := https://backloop.dev/pack.json
+
+# Extra Swift compilation conditions, e.g. `make SWIFT_CONDITIONS=NIGHTLY`
+# for a nightly/beta build. Empty by default.
+SWIFT_CONDITIONS ?=
+
+# Extra dylibs to bundle into Feather's own iOS app (space-separated paths),
+# e.g. `make EXTRA_DYLIBS=deps/dylibs/FilePickerFix.dylib`. Each is copied to
+# Feather.app/Frameworks and weakly linked from the app's main executable.
+EXTRA_DYLIBS ?=
+
+.PHONY: all clean deps $(PLATFORMS)
+
+all: $(PLATFORMS)
+
+clean:
+	rm -rf $(TMP)
+	rm -rf packages
+	rm -rf Payload
+
+deps:
+	rm -rf deps || true
+	mkdir -p deps
+
+	curl -fsSL "$(CERT_JSON_URL)" -o cert.json
+	jq -r '.cert' cert.json > deps/server.crt
+	jq -r '.key1, .key2' cert.json > deps/server.pem
+	jq -r '.info.domains.commonName' cert.json > deps/commonName.txt
+
+
+$(PLATFORMS): deps
+	rm -rf _build
+
+	@if [ "$@" = "iphoneos" ]; then \
+		DEST="generic/platform=iOS"; \
+	else \
+		DEST="generic/platform=macOS,variant=Mac Catalyst"; \
+	fi; \
+	xcodebuild \
+		-project Feather.xcodeproj \
+		-scheme $(SCHEME) \
+		-configuration Release \
+		-destination "$$DEST" \
+		-derivedDataPath $(TMP)/$@ \
+		-skipPackagePluginValidation \
+		CODE_SIGNING_ALLOWED=NO \
+		ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES=NO \
+		$(if $(SWIFT_CONDITIONS),FEATHER_SWIFT_CONDITIONS="$(SWIFT_CONDITIONS)")
+
+	mkdir -p _build/Payload
+	cp -R _build/Applications/*.app _build/Payload/Feather.app
+	chmod -R 0755 _build/Payload/Feather.app
+	@if [ "$@" = "iphoneos" ] && [ -n "$(strip $(EXTRA_DYLIBS))" ]; then \
+		mkdir -p _build/Payload/Feather.app/Frameworks; \
+		for dylib in $(EXTRA_DYLIBS); do \
+			name=$$(basename "$$dylib"); \
+			cp "$$dylib" "_build/Payload/Feather.app/Frameworks/$$name"; \
+			codesign --force --sign - --timestamp=none "_build/Payload/Feather.app/Frameworks/$$name"; \
+			python3 scripts/inject_dylib.py _build/Payload/Feather.app/Feather "@executable_path/Frameworks/$$name"; \
+		done; \
+	fi
+	@if [ "$@" = "iphoneos" ]; then \
+		for appex in _build/Payload/Feather.app/PlugIns/*.appex; do \
+			[ -d "$$appex" ] || continue; \
+			codesign --force --sign - --timestamp=none --entitlements FeatherShare/FeatherShare.entitlements "$$appex"; \
+		done; \
+		codesign --force --sign - --timestamp=none --entitlements "Feather/Supporting Files/Feather.entitlements" _build/Payload/Feather.app; \
+	else \
+		codesign --force --sign - --timestamp=none _build/Payload/Feather.app; \
+	fi
+	cp deps/* _build/Payload/Feather.app/ || true
+
+	mkdir -p packages
+
+	@if [ "$@" = "iphoneos" ]; then \
+		ditto -c -k --sequesterRsrc --keepParent _build/Payload "packages/Feather.ipa"; \
+	else \
+		ditto -c -k --sequesterRsrc --keepParent _build/Payload/Feather.app "packages/Feather_Catalyst.zip"; \
+	fi

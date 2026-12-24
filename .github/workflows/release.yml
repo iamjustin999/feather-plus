@@ -1,0 +1,113 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - v*
+  workflow_dispatch:
+    inputs:
+      nightly:
+        description: 'Build with the NIGHTLY compilation condition'
+        type: boolean
+        default: false
+      filepickerfix:
+        description: 'Bundle FilePickerFix.dylib into Feather (fixes the document picker on re-signed installs)'
+        type: boolean
+        default: false
+      runner:
+        description: 'macOS runner (WarpBuild labels need the WarpBuild GitHub App on this account)'
+        type: choice
+        default: warp-macos-26-arm64-6x
+        options:
+          - warp-macos-26-arm64-6x
+          - warp-macos-26-arm64-12x
+          - macos-latest
+          - macos-26
+          - macos-15
+          - macos-15-intel
+      xcode:
+        description: 'Xcode version prefix to use, e.g. 26.3 (empty = automatic)'
+        type: string
+        default: ''
+
+jobs:
+  build:
+    # Tag pushes have no inputs and keep using GitHub's macos-latest.
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: 'true'
+
+      - name: Prepare dependencies (Xcode)
+        env:
+          XCODE_VERSION: ${{ inputs.xcode }}
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          # Requested version, else 26.3 (known good on GitHub's image), else the
+          # runner's default if it is Xcode 26.x, else the newest Xcode 26.x installed.
+          XCODE=""
+          for want in "$XCODE_VERSION" 26.3; do
+            [ -n "$want" ] || continue
+            XCODE=$(ls -d /Applications/Xcode_${want}*.app 2>/dev/null | grep -v Beta | sort -V | tail -1)
+            [ -n "$XCODE" ] && break
+          done
+          if [ -z "$XCODE" ] && xcodebuild -version | head -1 | grep -q '^Xcode 26\.'; then
+            XCODE=$(dirname "$(dirname "$(xcode-select -p)")")
+          fi
+          if [ -z "$XCODE" ]; then
+            XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -v Beta | sort -V | tail -1)
+          fi
+          if [ -z "$XCODE" ]; then
+            echo "::error::No Xcode 26.x found on this runner"
+            exit 1
+          fi
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Fetch bundled dylibs
+        if: ${{ inputs.filepickerfix }}
+        run: |
+          # Pinned to an exact commit and checksum so the bundled binary can't change underneath us.
+          mkdir -p extra-dylibs
+          curl -fsSL -o extra-dylibs/FilePickerFix.dylib \
+            https://raw.githubusercontent.com/rifty600/dylibs/1bf9026a86b47d306ea79bd0060c5131e418fd19/FilePickerFix.dylib
+          echo "be11843653b9649098b1c6b9f08b4ea995c539d9a832c523915762a0a9236588  extra-dylibs/FilePickerFix.dylib" | shasum -a 256 -c -
+
+      - name: Build
+        run: | 
+          agvtool new-version -all $(git rev-parse HEAD)
+          make SWIFT_CONDITIONS="${{ inputs.nightly && 'NIGHTLY' || '' }}" \
+            EXTRA_DYLIBS="${{ inputs.filepickerfix && 'extra-dylibs/FilePickerFix.dylib' || '' }}"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Feather-${{ github.sha }}
+          path: packages/*
+          if-no-files-found: error
+
+      - name: Get Version
+        id: get_version
+        run: |
+          # The Mac Catalyst app is built last and keeps its Info.plist under Contents/.
+          PLIST=$(ls _build/Payload/*.app/Info.plist _build/Payload/*.app/Contents/Info.plist 2>/dev/null | head -1)
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$PLIST")
+          echo "VERSION=${VERSION}" >> $GITHUB_ENV
+
+
+      - name: Create Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v3.0.2
+        with:
+          name: Feather v${{ env.VERSION }}
+          tag_name: v${{ env.VERSION }}
+          files: |
+            packages/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          draft: true
+        env:
+          GITHUB_TOKEN: ${{ env.GITHUB_TOKEN }}
