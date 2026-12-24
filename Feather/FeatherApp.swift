@@ -53,6 +53,7 @@ struct FeatherApp: App {
 			// open URL event is never delivered (seen with some sideloaded installs).
 			.onChange(of: _scenePhase) { phase in
 				if phase == .active {
+					OpenLog.write("became active")
 					_importInboxPackages()
 				}
 			}
@@ -191,6 +192,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
 		_ application: UIApplication,
 		didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
 	) -> Bool {
+		OpenLog.writeLaunch(options: launchOptions)
 		_createPipeline()
 		_createDocumentsDirectories()
 		ResetView.clearWorkCache()
@@ -203,6 +205,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
 		configurationForConnecting connectingSceneSession: UISceneSession,
 		options: UIScene.ConnectionOptions
 	) -> UISceneConfiguration {
+		OpenLog.write("new scene: \(options.urlContexts.count) URL(s), \(options.userActivities.count) activities")
 		let configuration = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
 		configuration.delegateClass = OpenURLSceneDelegate.self
 		return configuration

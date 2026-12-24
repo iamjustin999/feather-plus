@@ -197,6 +197,10 @@ final class OpenURLSceneDelegate: NSObject, UIWindowSceneDelegate {
 		_receive(connectionOptions.urlContexts, route: "scene launch")
 	}
 
+	func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+		OpenLog.write("scene activity: \(userActivity.activityType)")
+	}
+
 	func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
 		_receive(URLContexts, route: "scene open")
 	}
@@ -225,6 +229,21 @@ enum OpenLog {
 			data.append(Data("\(date.formatted(.iso8601)) \(message)\n".utf8))
 			try? data.write(to: url, options: .atomic)
 		}
+	}
+
+	/// iOS can refuse to hand files to an app whose signed identifier doesn't match its bundle ID.
+	static func writeLaunch(options: [UIApplication.LaunchOptionsKey: Any]?) {
+		let bundleID = Bundle.main.bundleIdentifier ?? "none"
+		let signed = SharedInbox.entitlement("application-identifier") as? String
+		// Drop the team prefix: the log may be shared.
+		let signedID = signed?.split(separator: ".", maxSplits: 1).last.map(String.init) ?? "none"
+		let info = Bundle.main.infoDictionary ?? [:]
+
+		write("started: iOS \(UIDevice.current.systemVersion), build \((info["CFBundleVersion"] as? String ?? "?").prefix(7)), "
+			+ "bundle ID \(bundleID), signed ID \(signedID), match: \(bundleID == signedID), "
+			+ "document browser: \(info["UISupportsDocumentBrowser"] ?? "unset"), "
+			+ "in place: \(info["LSSupportsOpeningDocumentsInPlace"] ?? "unset"), "
+			+ "launch options: \(options?.keys.map(\.rawValue) ?? [])")
 	}
 
 	static func describe(_ error: Error) -> String {
