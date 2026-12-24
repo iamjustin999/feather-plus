@@ -6,7 +6,7 @@ on:
 
 jobs:
   build:
-    runs-on: ${{ vars.FEATHER_MACOS_RUNNER || 'macos-latest' }}
+    runs-on: ${{ vars.FEATHER_MACOS_RUNNER || 'warp-macos-26-arm64-6x' }}
     strategy:
       fail-fast: false
       matrix:
