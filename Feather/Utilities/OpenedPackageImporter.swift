@@ -24,23 +24,29 @@ final class OpenedPackageImporter {
 	/// - Parameter consumesSource: `url` is our own inbox copy; delete it once copied.
 	func receive(_ url: URL, route: String, consumesSource: Bool = false) {
 		let name = url.lastPathComponent
-		let key = url.resolvingSymlinksInPath().path
+
+		// Must happen before returning to iOS, and be held until the copy is finished.
+		let hasScope = url.startAccessingSecurityScopedResource()
+		let key = Self._key(for: url)
 
 		if _active.contains(key) || _finished[key].map({ Date().timeIntervalSince($0) < Self._repeatInterval }) == true {
 			OpenLog.write("\(route): \(name) already handled")
+			if hasScope {
+				url.stopAccessingSecurityScopedResource()
+			}
 			return
 		}
 
 		let isInboxFile = consumesSource || url.path.contains("/Documents/Inbox/")
 		if isInboxFile && !FileManager.default.fileExists(atPath: url.path) {
 			OpenLog.write("\(route): \(name) is no longer in the inbox")
+			if hasScope {
+				url.stopAccessingSecurityScopedResource()
+			}
 			return
 		}
 
 		_active.insert(key)
-
-		// Must happen before returning to iOS, and be held until the copy is finished.
-		let hasScope = url.startAccessingSecurityScopedResource()
 		OpenLog.write("\(route): received \(name), security scope: \(hasScope), readable: \(FileManager.default.isReadableFile(atPath: url.path))")
 
 		Task {
@@ -51,6 +57,16 @@ final class OpenedPackageImporter {
 			_active.remove(key)
 			_finished[key] = Date()
 		}
+	}
+
+	/// The file's identity on disk. Paths can't be compared: the same file arrives as both
+	/// `/var/…` and `/private/var/…`. Only readable once security-scoped access has started.
+	private static func _key(for url: URL) -> String {
+		var info = stat()
+		guard stat(url.path, &info) == 0 else {
+			return url.standardizedFileURL.path
+		}
+		return "\(info.st_dev):\(info.st_ino)"
 	}
 
 	private func _import(_ url: URL, isInboxFile: Bool) async {
