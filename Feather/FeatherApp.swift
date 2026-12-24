@@ -9,7 +9,6 @@ import SwiftUI
 import Nuke
 import IDeviceSwift
 import OSLog
-import UniformTypeIdentifiers
 
 @main
 struct FeatherApp: App {
@@ -155,7 +154,7 @@ struct FeatherApp: App {
 			}
 		} else {
 			if url.isFileURL {
-				_importOpenedPackage(url)
+				OpenedPackageImporter.shared.receive(url, route: "onOpenURL")
 			}
 		}
 	}
@@ -180,134 +179,10 @@ struct FeatherApp: App {
 				continue
 			}
 			
-			for file in files where _isPackageFile(file) {
-				_importOpenedPackage(file, reportUnsupported: false, consumesSource: true)
+			for file in files where OpenedPackageImporter.isPackageFile(file) {
+				OpenedPackageImporter.shared.receive(file, route: "inbox", consumesSource: true)
 			}
 		}
-	}
-	
-	/// Handles "Open with Feather" / share sheet / Files app opens of `.ipa` and `.tipa` files.
-	///
-	/// Mirrors Library → Import from Files: the file picker hands us a private copy
-	/// (`asCopy: true`) which is then imported through `DownloadManager.importPackageFiles`.
-	/// Files opened in place arrive as security-scoped URLs (some senders instead put a copy
-	/// in Documents/Inbox), so we take security-scoped access, copy the file into our temporary
-	/// directory, then run the exact same import, which shows progress in the header and adds
-	/// it to the Library.
-	private func _importOpenedPackage(
-		_ url: URL,
-		reportUnsupported: Bool = true,
-		consumesSource: Bool = false
-	) {
-		let fileManager = FileManager.default
-		let isInboxFile = consumesSource
-			|| url.standardizedFileURL.path.hasPrefix(_inboxDirectory.standardizedFileURL.path)
-			|| url.path.contains("/Documents/Inbox/")
-		
-		// Already picked up by the Inbox scan (or the open event) and removed.
-		if isInboxFile && !fileManager.fileExists(atPath: url.path) {
-			return
-		}
-		
-		let didStartAccessing = url.startAccessingSecurityScopedResource()
-		defer {
-			if didStartAccessing {
-				url.stopAccessingSecurityScopedResource()
-			}
-		}
-		
-		guard _isPackageFile(url) else {
-			if reportUnsupported {
-				UINotificationFeedbackGenerator().notificationOccurred(.error)
-				UIAlertController.showAlertWithOk(
-					title: .localized("Error"),
-					message: "Feather can't import \"\(url.lastPathComponent)\". Only .ipa and .tipa files are supported."
-				)
-			}
-			return
-		}
-		
-		let copyDirectory = fileManager.temporaryDirectory
-			.appendingPathComponent("FeatherOpenIn_\(UUID().uuidString)", isDirectory: true)
-		
-		do {
-			let localURL = try _copyOpenedFile(url, into: copyDirectory)
-			
-			// The Inbox copy is ours; remove it so it isn't imported twice.
-			if isInboxFile {
-				try? fileManager.removeItem(at: url)
-			}
-			
-			NotificationCenter.default.post(name: .featherShowLibrary, object: nil)
-			
-			DownloadManager.shared.importPackageFiles([localURL]) { _, error in
-				try? fileManager.removeItem(at: copyDirectory)
-				
-				if error == nil {
-					UINotificationFeedbackGenerator().notificationOccurred(.success)
-				}
-			}
-		} catch {
-			try? fileManager.removeItem(at: copyDirectory)
-			UINotificationFeedbackGenerator().notificationOccurred(.error)
-			
-			if isInboxFile {
-				UIAlertController.showAlertWithOk(
-					title: .localized("Error"),
-					message: error.localizedDescription
-				)
-			} else {
-				// Opened in place but unreadable: let the system file picker hand us a copy.
-				PackagePickerFallback.shared.offer(for: url, error: error)
-			}
-		}
-	}
-	
-	private func _isPackageFile(_ url: URL) -> Bool {
-		let pathExtension = url.pathExtension.lowercased()
-		if pathExtension == "ipa" || pathExtension == "tipa" {
-			return true
-		}
-		
-		guard let contentType = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType else {
-			return false
-		}
-		
-		return [UTType.ipa, UTType.tipa, UTType("com.apple.itunes.ipa")]
-			.compactMap { $0 }
-			.contains { contentType.conforms(to: $0) }
-	}
-	
-	/// Copies an opened file into our temporary directory, coordinating the read so files
-	/// in iCloud Drive or another app's file provider are downloaded first.
-	private func _copyOpenedFile(_ url: URL, into directory: URL) throws -> URL {
-		let fileManager = FileManager.default
-		try fileManager.createDirectoryIfNeeded(at: directory)
-		
-		var pathExtension = url.pathExtension.lowercased()
-		if pathExtension != "ipa" && pathExtension != "tipa" {
-			pathExtension = "ipa"
-		}
-		
-		let destinationURL = directory
-			.appendingPathComponent(url.deletingPathExtension().lastPathComponent)
-			.appendingPathExtension(pathExtension)
-		
-		var coordinatorError: NSError?
-		var copyError: Error?
-		NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinatorError) { readURL in
-			do {
-				try fileManager.copyItem(at: readURL, to: destinationURL)
-			} catch {
-				copyError = error
-			}
-		}
-		
-		if let error = copyError ?? coordinatorError {
-			throw error
-		}
-		
-		return destinationURL
 	}
 }
 
@@ -321,6 +196,16 @@ class AppDelegate: NSObject, UIApplicationDelegate {
 		ResetView.clearWorkCache()
 		_addDefaultCertificates()
 		return true
+	}
+	
+	func application(
+		_ application: UIApplication,
+		configurationForConnecting connectingSceneSession: UISceneSession,
+		options: UIScene.ConnectionOptions
+	) -> UISceneConfiguration {
+		let configuration = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+		configuration.delegateClass = OpenURLSceneDelegate.self
+		return configuration
 	}
 	
 	private func _createPipeline() {
